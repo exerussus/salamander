@@ -1,0 +1,14 @@
+bin/
+obj/
+out/
+node_modules/
+*.vsix
+modkit/bin/*
+!modkit/bin/README.md
+
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]uild/
+[Ll]ogs/
+*.csproj.user
