@@ -4,6 +4,7 @@ out/
 node_modules/
 *.vsix
 modkit/bin/*
+Tools/icons/png/
 !modkit/bin/README.md
 
 [Ll]ibrary/
