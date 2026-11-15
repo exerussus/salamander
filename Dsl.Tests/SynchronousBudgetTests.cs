@@ -149,6 +149,26 @@ namespace Dsl.Tests
         }
 
         [Test]
+        public void RaiseRunsToCompletion_CooperativeHandlerRunsWhole_NoWarn()
+        {
+            var e = Load(Compile(("game", "cooperative", null, Heavy)));
+            e.RaiseRunsToCompletion = true;
+            e.Tick(0.016f);
+            _onPlay.Raise(e, 0);
+            long per = e.GetStats().InstructionsThisTick;
+            _log.Clear();
+            e.TickInstructionBudget = per * 3 / 2;       // полтора обработчика на тик
+            e.Tick(0.016f);
+            _onPlay.Raise(e, 1);
+            _onPlay.Raise(e, 2);
+            _onPlay.Raise(e, 3);
+            // флаг: каждый обработчик — сразу и целиком, бюджет тика уходит в минус
+            CollectionAssert.AreEqual(new[] { "start 1", "end 1", "start 2", "end 2", "start 3", "end 3" }, _log,
+                string.Join("|", _log) + " // " + string.Join("|", _errors));
+            Assert.AreEqual(0, _warns.Count, string.Join("\n", _warns));
+        }
+
+        [Test]
         public void DeferWarning_MentionsMissingTick()
         {
             var e2 = Load(Compile(("game", "cooperative", null, Heavy)));

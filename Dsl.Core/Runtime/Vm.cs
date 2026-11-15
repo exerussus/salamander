@@ -74,7 +74,8 @@ namespace Dsl.Runtime
             {
                 // защита движка: любые неожиданные исключения хостовых биндингов
                 // тоже гасят только файбер
-                _engine.ReportFiberError(f, _engine.T("Внутренняя ошибка: " + ex.Message, "Internal error: " + ex.Message));
+                // СТЕК C# ЦЕЛИКОМ (VM-05): по одному Message метод хоста, бросивший исключение, не найти.
+                _engine.ReportFiberError(f, _engine.T("Внутренняя ошибка: " + ex, "Internal error: " + ex));
                 return RunResult.Errored;
             }
             finally

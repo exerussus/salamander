@@ -40,6 +40,8 @@ namespace Dsl.Hosting
         public void Raise(ScriptEngine engine, T1 a1)
         {
             GuardInit(_w1, engine);
+            // НЕКОМУ СЛУШАТЬ — АРГУМЕНТЫ НЕ СОБИРАЕМ (RPG, VM-07): писатели регистрируют сущности и интернируют строки.
+            if (!engine.HasHandlers(Id)) { engine.RaiseEmpty(Id); return; }
             engine.RaiseBegin();
             engine.RaiseAdd(_w1(engine, a1));
             engine.RaiseCommit(Id);
@@ -69,6 +71,8 @@ namespace Dsl.Hosting
         public void Raise(ScriptEngine engine, T1 a1, T2 a2)
         {
             if (_w1 == null) throw EventRef<T1>.NotInitialized(engine);
+            // НЕКОМУ СЛУШАТЬ — АРГУМЕНТЫ НЕ СОБИРАЕМ (RPG, VM-07): писатели регистрируют сущности и интернируют строки.
+            if (!engine.HasHandlers(Id)) { engine.RaiseEmpty(Id); return; }
             engine.RaiseBegin();
             engine.RaiseAdd(_w1(engine, a1));
             engine.RaiseAdd(_w2(engine, a2));
@@ -91,6 +95,8 @@ namespace Dsl.Hosting
         public void Raise(ScriptEngine engine, T1 a1, T2 a2, T3 a3)
         {
             if (_w1 == null) throw EventRef<T1>.NotInitialized(engine);
+            // НЕКОМУ СЛУШАТЬ — АРГУМЕНТЫ НЕ СОБИРАЕМ (RPG, VM-07): писатели регистрируют сущности и интернируют строки.
+            if (!engine.HasHandlers(Id)) { engine.RaiseEmpty(Id); return; }
             engine.RaiseBegin();
             engine.RaiseAdd(_w1(engine, a1));
             engine.RaiseAdd(_w2(engine, a2));
@@ -116,6 +122,8 @@ namespace Dsl.Hosting
         public void Raise(ScriptEngine engine, T1 a1, T2 a2, T3 a3, T4 a4)
         {
             if (_w1 == null) throw EventRef<T1>.NotInitialized(engine);
+            // НЕКОМУ СЛУШАТЬ — АРГУМЕНТЫ НЕ СОБИРАЕМ (RPG, VM-07): писатели регистрируют сущности и интернируют строки.
+            if (!engine.HasHandlers(Id)) { engine.RaiseEmpty(Id); return; }
             engine.RaiseBegin();
             engine.RaiseAdd(_w1(engine, a1));
             engine.RaiseAdd(_w2(engine, a2));
@@ -141,6 +149,8 @@ namespace Dsl.Hosting
         public void Raise(ScriptEngine engine, T1 a1, T2 a2, T3 a3, T4 a4, T5 a5)
         {
             if (_w1 == null) throw EventRef<T1>.NotInitialized(engine);
+            // НЕКОМУ СЛУШАТЬ — АРГУМЕНТЫ НЕ СОБИРАЕМ (RPG, VM-07): писатели регистрируют сущности и интернируют строки.
+            if (!engine.HasHandlers(Id)) { engine.RaiseEmpty(Id); return; }
             engine.RaiseBegin();
             engine.RaiseAdd(_w1(engine, a1));
             engine.RaiseAdd(_w2(engine, a2));
@@ -169,6 +179,8 @@ namespace Dsl.Hosting
         public void Raise(ScriptEngine engine, T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6)
         {
             if (_w1 == null) throw EventRef<T1>.NotInitialized(engine);
+            // НЕКОМУ СЛУШАТЬ — АРГУМЕНТЫ НЕ СОБИРАЕМ (RPG, VM-07): писатели регистрируют сущности и интернируют строки.
+            if (!engine.HasHandlers(Id)) { engine.RaiseEmpty(Id); return; }
             engine.RaiseBegin();
             engine.RaiseAdd(_w1(engine, a1));
             engine.RaiseAdd(_w2(engine, a2));
@@ -199,6 +211,8 @@ namespace Dsl.Hosting
         public void Raise(ScriptEngine engine, T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7)
         {
             if (_w1 == null) throw EventRef<T1>.NotInitialized(engine);
+            // НЕКОМУ СЛУШАТЬ — АРГУМЕНТЫ НЕ СОБИРАЕМ (RPG, VM-07): писатели регистрируют сущности и интернируют строки.
+            if (!engine.HasHandlers(Id)) { engine.RaiseEmpty(Id); return; }
             engine.RaiseBegin();
             engine.RaiseAdd(_w1(engine, a1));
             engine.RaiseAdd(_w2(engine, a2));
@@ -231,6 +245,8 @@ namespace Dsl.Hosting
         public void Raise(ScriptEngine engine, T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8)
         {
             if (_w1 == null) throw EventRef<T1>.NotInitialized(engine);
+            // НЕКОМУ СЛУШАТЬ — АРГУМЕНТЫ НЕ СОБИРАЕМ (RPG, VM-07): писатели регистрируют сущности и интернируют строки.
+            if (!engine.HasHandlers(Id)) { engine.RaiseEmpty(Id); return; }
             engine.RaiseBegin();
             engine.RaiseAdd(_w1(engine, a1));
             engine.RaiseAdd(_w2(engine, a2));

@@ -55,11 +55,35 @@ namespace Dsl.Runtime
         private double _time;
         private float _dt;
 
+        /// <summary>
+        /// КТО СЕЙЧАС ИСПОЛНЯЕТ И ЧЕЙ ФАЙБЕР (RPG, ревью 2026-10-18, SC-05). Хостовый метод не знает, из какого
+        /// файбера его позвали, а API вида «Count заполняет буфер, At(i) читает» ломается, когда между вызовами
+        /// исполняется кто-то ещё: вложенное событие из хоста или wait внутри цикла. По этой паре хост держит
+        /// буфер на файбер. Вне исполнения скрипта — null и 0.
+        /// </summary>
+        public static ScriptEngine Executing => _executing;
+
+        // ВНЕ ИСПОЛНЕНИЯ — null; CurrentFiberKey тогда −1.
+
+        [ThreadStatic] private static ScriptEngine _executing;
+
+        /// <summary>Ключ текущего файбера (с версией — у переиспользованного слота другой). −1 — вне файбера.</summary>
+        public long CurrentFiberKey => _current == null ? -1L : FiberPool.Pack(_current);
+
+        /// <summary>Жив ли файбер с этим ключом (для уборки хостовых буферов по файберу).</summary>
+        public bool IsFiberAlive(long key) => key >= 0L && _fibers.ResolvePacked(key) != null;
+
         /// <summary>Порог динамических строк, после которого Tick запускает свип. 0 — отключить.</summary>
         public int StringSweepThreshold = 4096;
 
         /// <summary>Порог живых коллекций, после которого Tick запускает свип. 0 — отключить.</summary>
         public int CollectionSweepThreshold = 4096;
+
+        /// <summary>
+        /// Порог живых сущностей реестра, после которого Tick запускает свип (RPG, VM-01). 0 — не собирать
+        /// сущности вовсе (прежнее поведение: отпускаются только по InvalidateEntity).
+        /// </summary>
+        public int EntitySweepThreshold = 4096;
 
         // ===== бюджет исполнения ===========================================
 
@@ -71,6 +95,16 @@ namespace Dsl.Runtime
         /// <summary>Слайс одного запуска файбера: не даёт одному файберу выесть
         /// весь бюджет тика за раз, обеспечивает честный round-robin.</summary>
         public int MaxInstructionsPerFiberRun = 200_000;
+
+        /// <summary>
+        /// Обработчики Raise и OnSubscribe исполняются сразу и целиком в любом модуле, а не только в синхронном.
+        /// Нужно хосту, который читает черновик события сразу после Raise (заполненные скриптом поля): отложенный
+        /// бюджетом тика обработчик оставил бы черновик недособранным, а его хвост дописал бы поля в черновик
+        /// чужого события. Такой обработчик получает полный слайс MaxInstructionsPerFiberRun в счёт бюджета тика
+        /// (бюджет уходит в минус); от бесконечного цикла страхуют слайс и StuckInstructionLimit.
+        /// По умолчанию выключено: кооперативный обработчик откладывается бюджетом, как раньше, с предупреждением.
+        /// </summary>
+        public bool RaiseRunsToCompletion;
 
         /// <summary>Потолок НОВЫХ файберов (spawn/activate) за тик — защита от спавн-бомбы.</summary>
         public int MaxFibersStartedPerTick = 4096;
@@ -276,6 +310,7 @@ namespace Dsl.Runtime
 
             // подписки принадлежат программе — при (пере)загрузке всё сбрасывается жёстко
             _subsByEntity.Clear();
+            _errorsSeen.Clear();
             _freeAttachments.Clear();
             for (int i = _attachments.Count - 1; i >= 0; i--)
             {
@@ -410,7 +445,9 @@ namespace Dsl.Runtime
             bool needSweep = (StringSweepThreshold > 0
                               && Strings.DynamicCount > Math.Max(StringSweepThreshold, _stringSweepFloor))
                           || (CollectionSweepThreshold > 0
-                              && Collections.LiveCount > Math.Max(CollectionSweepThreshold, _collectionSweepFloor));
+                              && Collections.LiveCount > Math.Max(CollectionSweepThreshold, _collectionSweepFloor))
+                          || (EntitySweepThreshold > 0
+                              && Entities.LiveCount > Math.Max(EntitySweepThreshold, _entitySweepFloor));
             if (needSweep)
             {
                 Collect();
@@ -420,11 +457,13 @@ namespace Dsl.Runtime
                 // пол ниже порога и ни на что не влияет — поведение прежнее.
                 _stringSweepFloor = Strings.DynamicCount * 2;
                 _collectionSweepFloor = Collections.LiveCount * 2;
+                _entitySweepFloor = Entities.LiveCount * 2;
             }
         }
 
         private int _stringSweepFloor;
         private int _collectionSweepFloor;
+        private int _entitySweepFloor;
 
         /// <summary>Начать поднятие события: пишите аргументы и вызовите Commit.</summary>
         public RaiseScope Raise(int eventId)
@@ -859,6 +898,27 @@ namespace Dsl.Runtime
             public void Commit() => _e.CommitRaise(_eventId);
         }
 
+        /// <summary>
+        /// ЕСТЬ ЛИ У СОБЫТИЯ ОБРАБОТЧИКИ (RPG, ревью 2026-10-18, VM-07): глобальные или в listener. Значение меняется
+        /// только с LoadProgram. Нужно хосту, чтобы не собирать аргументы события, которое никто не слушает:
+        /// писатели аргументов (регистрация сущностей, интернирование строк) работают ДО раннего выхода.
+        /// Включённость триггеров и модулей не учитывается — ответ «могут быть», а не «будут вызваны».
+        /// </summary>
+        public bool HasHandlers(int eventId)
+        {
+            if (_prog == null || (uint)eventId >= (uint)_prog.EventHandlers.Length) return false;
+
+            return _prog.EventHandlers[eventId].Length > 0
+                   || (_prog.EventHasListenerHandlers.Length > eventId && _prog.EventHasListenerHandlers[eventId]);
+        }
+
+        /// <summary>Поднять событие без аргументов — путь «обработчиков нет» (VM-07): тот же учёт и дренаж очереди.</summary>
+        internal void RaiseEmpty(int eventId)
+        {
+            _raiseArgCount = 0;
+            CommitRaise(eventId);
+        }
+
         private void CommitRaise(int eventId)
         {
             if (_prog == null) return;
@@ -979,12 +1039,21 @@ namespace Dsl.Runtime
             if (_runQueue.Count > 0) _tick.BudgetExhaustedThisTick = true;
         }
 
-        private void RunFiberNow(Fiber f)
+        /// <param name="synchronous">
+        /// Файбер запущен синхронно — обработчик Raise или OnSubscribe (RPG, ревью 2026-10-18, VM-03). Хост читает
+        /// его результат СРАЗУ после Raise (черновики SkillGain, SpellCast, ImprintContext…), поэтому откладывать
+        /// его целиком или резать остатком бюджета тика нельзя: хост прочитал бы недособранный черновик, а хвост
+        /// обработчика дописал бы поля в черновик чужого события. Такой файбер получает полный слайс
+        /// MaxInstructionsPerFiberRun в счёт бюджета тика (уходящего в минус); от бесконечного цикла по-прежнему
+        /// страхуют слайс и StuckInstructionLimit.
+        /// </param>
+        private void RunFiberNow(Fiber f, bool synchronous = false)
         {
             // если бюджета тика уже нет — не запускаем, откладываем на след. тик.
             // Синхронный файбер не откладывается: модуль обещает исполнение целиком
             // в момент Raise, а отложенный обработчик хост увидел бы «потом»
-            if (_tickInstrLeft <= 0 && !f.Synchronous)
+            // synchronous: обработчик Raise/OnSubscribe при RaiseRunsToCompletion — тоже не откладывается
+            if (_tickInstrLeft <= 0 && !synchronous && !f.Synchronous)
             {
                 RequeueReady(f);
                 _tick.FibersDeferredThisTick++;
@@ -1002,18 +1071,20 @@ namespace Dsl.Runtime
             // синхронному — полный слайс независимо от остатка тика: кооперативный
             // переносится на следующий тик, синхронный разрезать нельзя
             int cap = (int)Math.Min(MaxInstructionsPerFiberRun, _tickInstrLeft);
-            if (f.Synchronous) cap = MaxInstructionsPerFiberRun;
+            if (synchronous || f.Synchronous) cap = MaxInstructionsPerFiberRun;
 
             // Raise может прийти из хостового метода ПОСРЕДИ исполнения другого
             // файбера — сохраняем и восстанавливаем текущий, иначе Kill(self)
             // внешнего файбера перестанет распознаваться и живой файбер уйдёт в пул.
             var prev = _current;
+            var prevEngine = _executing;
             _current = f;
+            _executing = this;
             f.State = FiberState.Running;
             RunResult r;
             _runDepth++;
             try { r = _vm.Run(f, cap); }
-            finally { _runDepth--; _current = prev; }
+            finally { _runDepth--; _current = prev; _executing = prevEngine; }
 
             int executed = _vm.LastInstructionCount;
             _tickInstrLeft -= executed;
@@ -1086,6 +1157,9 @@ namespace Dsl.Runtime
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private void RunHandlerNow(Fiber f)
         {
+            // RaiseRunsToCompletion: обработчик исполняется сразу и целиком в любом модуле — полный слайс
+            // в счёт бюджета тика, без откладывания и без предупреждения.
+            if (RaiseRunsToCompletion) { RunFiberNow(f, synchronous: true); return; }
             if (_tickInstrLeft <= 0 && !f.Synchronous && !_raiseDeferWarned) WarnRaiseDeferred();
             RunFiberNow(f);
         }
@@ -1407,9 +1481,13 @@ namespace Dsl.Runtime
         {
             var f = _fibers.ResolveHandle(handle);
             if (f == null) return;
-            if (f == _current)
+            // НЕ ТОЛЬКО ТЕКУЩИЙ, А ЛЮБОЙ ИСПОЛНЯЕМЫЙ (RPG, ревью 2026-10-18, VM-04). При цепочке «файбер A →
+            // хост → Raise → обработчик B» текущим считается B, а A тоже Running и ждёт возврата из хоста ниже
+            // по нативному стеку. Раньше убийство A из B возвращало A в пул посреди исполнения: A продолжал
+            // работать на освобождённом объекте, а следующий Rent отдавал его второму файберу.
+            if (f.State == FiberState.Running)
             {
-                f.KillRequested = true; // VM остановится после текущего опкода
+                f.KillRequested = true; // VM остановится после текущего опкода (или по возврату из хоста)
                 return;
             }
             _fibers.Return(f); // версия бампается — записи в очередях/куче протухают
@@ -1421,7 +1499,7 @@ namespace Dsl.Runtime
             {
                 var f = _fibers.Slot(i);
                 if (f == null || f.State == FiberState.Free || f.TriggerId != triggerId) continue;
-                if (f == _current) { f.KillRequested = true; continue; }
+                if (f.State == FiberState.Running) { f.KillRequested = true; continue; } // VM-04: любой исполняемый, не только текущий
                 _fibers.Return(f);
             }
         }
@@ -1506,7 +1584,7 @@ namespace Dsl.Runtime
             {
                 var fs = CreateAttachedFiber(info.OnSubscribeFunc, att, null, 0, 0);
                 fs.Synchronous = IsModuleSync(info.ModuleIndex);
-                RunFiberNow(fs);
+                RunFiberNow(fs, synchronous: RaiseRunsToCompletion);
             }
 
             return Variant.Sub(att.Index, att.Version);
@@ -1544,7 +1622,7 @@ namespace Dsl.Runtime
             {
                 var f = _fibers.Slot(i);
                 if (f == null || f.State == FiberState.Free || f.AttachIndex != att.Index) continue;
-                if (f == _current) { f.KillRequested = true; continue; }
+                if (f.State == FiberState.Running) { f.KillRequested = true; continue; } // VM-04: любой исполняемый, не только текущий
                 _fibers.Return(f);
             }
 
@@ -1588,7 +1666,7 @@ namespace Dsl.Runtime
             {
                 var f = _fibers.Slot(i);
                 if (f == null || f.State == FiberState.Free) continue;
-                if (f == _current) { f.KillRequested = true; continue; }
+                if (f.State == FiberState.Running) { f.KillRequested = true; continue; } // VM-04: любой исполняемый, не только текущий
                 _fibers.Return(f);
             }
         }
@@ -1667,6 +1745,9 @@ namespace Dsl.Runtime
             _gcWork.Clear();   // страховка: после исключения посреди трассировки список мог остаться грязным
             Strings.BeginSweep();
             Collections.BeginSweep();
+            bool entities = EntitySweepThreshold > 0;
+            if (entities) Entities.BeginSweep();
+            _markEntities = entities;
 
             for (int i = 0; i < _statics.Length; i++) MarkValue(_statics[i]);
             MarkHotLiterals();
@@ -1695,7 +1776,11 @@ namespace Dsl.Runtime
             for (int i = 0; i < _attachments.Count; i++)
             {
                 var a = _attachments[i];
-                if (!a.Active || a.Fields == null) continue;
+                if (!a.Active) continue;
+                // ЦЕЛЬ ПОДПИСКИ — КОРЕНЬ: подписка ключуется её хэндлом, и отпустить цель
+                // значило бы оставить подписку на объекте, которого реестр больше не знает.
+                if (entities) Entities.Mark(a.Target);
+                if (a.Fields == null) continue;
                 for (int s = 0; s < a.Fields.Length; s++) MarkValue(a.Fields[s]);
             }
 
@@ -1703,10 +1788,16 @@ namespace Dsl.Runtime
 
             int coll = Collections.EndSweep();
             int strs = Strings.EndSweep();
+            int ents = entities ? Entities.EndSweep() : 0;
+            _markEntities = false;
             _tick.StringsSwept += strs;
             _tick.CollectionsSwept += coll;
+            _tick.EntitiesSwept += ents;
             return new SweepResult(strs, coll);
         }
+
+        /// <summary>Помечать ли сущности в текущем Collect (VM-01).</summary>
+        private bool _markEntities;
 
         private void MarkValue(Variant v)
         {
@@ -1719,6 +1810,9 @@ namespace Dsl.Runtime
                 case VariantType.List:
                 case VariantType.Map:
                     if (Collections.MarkCollection(v)) _gcWork.Push(v);
+                    break;
+                case VariantType.Entity:
+                    if (_markEntities) Entities.Mark(v);
                     break;
             }
         }
@@ -1764,9 +1858,55 @@ namespace Dsl.Runtime
                 _trigStats[f.TriggerId].ErrorCount++;
                 _trigStats[f.TriggerId].LastError = message;
             }
-            string trace = _vm.BuildTrace(f);
-            OnError?.Invoke(T($"Ошибка скрипта: {message}\n{trace}", $"Script error: {message}\n{trace}"));
+
+            // ПОВТОРЫ ОДНОГО МЕСТА — СВОДКОЙ (RPG, ревью 2026-10-18, VM-05). Обработчик тикового события
+            // со сломанной строкой падает каждый такт у каждой сущности: раньше это были тысячи
+            // одинаковых OnError в секунду (строка, стек, лог и запись в файл у хоста). Теперь первые
+            // ErrorRepeatsInFull ошибок места — целиком, дальше — «повторилось N раз» не чаще раза в секунду.
+            long key = 0;
+            if (f.FrameCount > 0)
+            {
+                var top = f.Frames[f.FrameCount - 1];
+                key = ((long)top.Func << 32) | (uint)top.Ip;
+            }
+
+            _errorsSeen.TryGetValue(key, out var seen);
+            seen.Count++;
+
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+
+            if (seen.Count <= ErrorRepeatsInFull)
+            {
+                seen.ReportedAt = now;
+                _errorsSeen[key] = seen;
+                OnError?.Invoke(T($"Ошибка скрипта: {message}\n{_vm.BuildTrace(f)}", $"Script error: {message}\n{_vm.BuildTrace(f)}"));
+                return;
+            }
+
+            seen.Unreported++;
+
+            if (now - seen.ReportedAt >= System.Diagnostics.Stopwatch.Frequency)
+            {
+                OnError?.Invoke(T($"Ошибка скрипта повторилась ещё {seen.Unreported} раз (всего {seen.Count}): {message}\n{_vm.BuildTrace(f)}",
+                    $"Script error repeated {seen.Unreported} more times ({seen.Count} total): {message}\n{_vm.BuildTrace(f)}"));
+                seen.Unreported = 0;
+                seen.ReportedAt = now;
+            }
+
+            _errorsSeen[key] = seen;
         }
+
+        /// <summary>Сколько первых ошибок одного места отдаются в OnError целиком (VM-05).</summary>
+        public int ErrorRepeatsInFull = 3;
+
+        private struct ErrorSeen
+        {
+            public int Count;
+            public int Unreported;
+            public long ReportedAt;
+        }
+
+        private readonly Dictionary<long, ErrorSeen> _errorsSeen = new Dictionary<long, ErrorSeen>();
 
         // ===================================================================
         // Статистика / интроспекция
@@ -1798,6 +1938,7 @@ namespace Dsl.Runtime
             s.DynamicStrings = Strings.DynamicCount;
             s.Collections = Collections.LiveCount;
             s.LiveSubscriptions = _liveAttachments;
+            s.LiveEntities = Entities.LiveCount;
             s.Time = _time;
             return s;
         }

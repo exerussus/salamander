@@ -37,6 +37,7 @@ namespace Dsl.Runtime
         public int DynamicStrings;  // размер динамического сегмента StringTable
         public int Collections;     // сколько живых коллекций (массивы+списки+мапы)
         public int LiveSubscriptions; // активных подписок listener
+        public int LiveEntities;      // живых записей реестра сущностей (RPG, VM-01)
 
         // --- накоплено с прошлого Tick (≈ за кадр) ---
         public long InstructionsThisTick;
@@ -51,6 +52,7 @@ namespace Dsl.Runtime
         public bool BudgetExhaustedThisTick;  // упёрлись в TickInstructionBudget
         public int StringsSwept;              // строк освобождено сборкой в этом тике
         public int CollectionsSwept;          // коллекций освобождено сборкой в этом тике
+        public int EntitiesSwept;             // сущностей отпущено сборкой в этом тике (RPG, VM-01)
 
         public double Time;                   // модельное время движка
     }

@@ -105,6 +105,50 @@ namespace Dsl.Runtime
             _free.Push(idx);
         }
 
+        // ===== сборка (RPG, ревью 2026-10-18, VM-01) =====================================
+        // Раньше реестр держал СИЛЬНОЙ ссылкой каждый объект, когда-либо ушедший в скрипт, и отпускал
+        // только по Invalidate. Хост зовёт Invalidate для «умерших» сущностей, но в скрипт уходят и
+        // временные объекты — черновики вида (BuildView), точки (Spot), хендлы квестов, меню: они
+        // копились до смерти движка, у гостя — до выхода из игры. Теперь движок помечает хэндлы,
+        // достижимые из корней (статики, стеки файберов, подписки, аргументы события, содержимое
+        // коллекций), и отпускает остальные. Скрипт, который хэндл не держал, ничего не теряет:
+        // при следующей передаче объект получит новый хэндл. Хост хэндлы между тиками не держит
+        // (это и раньше было запрещено — см. Collect).
+
+        private bool[] _marks = System.Array.Empty<bool>();
+
+        /// <summary>Живых записей реестра.</summary>
+        public int LiveCount => _index.Count;
+
+        internal void BeginSweep()
+        {
+            if (_marks.Length < _objs.Length) _marks = new bool[_objs.Length];
+            else System.Array.Clear(_marks, 0, _count);
+        }
+
+        internal void Mark(Variant v)
+        {
+            int idx = v.Index;
+            if ((uint)idx < (uint)_count && _versions[idx] == v.Version && _objs[idx] != null) _marks[idx] = true;
+        }
+
+        /// <summary>Отпустить непомеченные. Возвращает, сколько отпущено.</summary>
+        internal int EndSweep()
+        {
+            int swept = 0;
+            for (int i = 0; i < _count; i++)
+            {
+                object o = _objs[i];
+                if (o == null || _marks[i]) continue;
+                _index.Remove(o);
+                _objs[i] = null;
+                _versions[i]++;
+                _free.Push(i);
+                swept++;
+            }
+            return swept;
+        }
+
         public void Clear()
         {
             for (int i = 0; i < _count; i++)

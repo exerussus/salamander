@@ -50,6 +50,12 @@ namespace Dsl.Runtime
         private int _arrayCount;
         private readonly Stack<int> _freeArrays = new Stack<int>();
 
+        // СВОБОДНЫЕ МАССИВЫ МАЛОЙ ДЛИНЫ — С БУФЕРОМ, ПО ДЛИНЕ (RPG, ревью 2026-10-18, VM-09). Раньше буфер освобождённого
+        // массива выбрасывался, и ветка переиспользования в NewArray не срабатывала никогда: каждое `new T[n]` и каждый
+        // литерал структуры (Damage{…} — массив n+1) стоили новой аллокации. Короткие массивы — основная масса.
+        private const int PooledArrayMax = 32;
+        private readonly Stack<int>[] _freeArraysBySize = new Stack<int>[PooledArrayMax + 1];
+
         // ----- списки -----
         private sealed class ListData
         {
@@ -112,7 +118,12 @@ namespace Dsl.Runtime
                     $"Array size {size} exceeds the limit {MaxArrayLength}.");
             EnsureCollectionBudget();
             int id;
-            if (_freeArrays.Count > 0)
+            if (size <= PooledArrayMax && _freeArraysBySize[size] != null && _freeArraysBySize[size].Count > 0)
+            {
+                id = _freeArraysBySize[size].Pop();
+                System.Array.Clear(_arrays[id], 0, size);
+            }
+            else if (_freeArrays.Count > 0)
             {
                 id = _freeArrays.Pop();
                 // при переиспользовании подгоняем длину точно (массив — фикс. длина)
@@ -347,11 +358,20 @@ namespace Dsl.Runtime
 
         private void FreeArray(int id)
         {
-            _arrays[id] = null;      // фиксированная длина, ёмкость переиспользовать нечего
+            var buffer = _arrays[id];
             _arrayLive[id] = false;
             _arrayVer[id]++;         // все выданные хэндлы протухают
-            _freeArrays.Push(id);
             _liveCount--;
+
+            // КОРОТКИЙ — В ПУЛ СВОЕЙ ДЛИНЫ ВМЕСТЕ С БУФЕРОМ (VM-09); длинный буфер не держим.
+            if (buffer != null && buffer.Length <= PooledArrayMax)
+            {
+                (_freeArraysBySize[buffer.Length] ??= new Stack<int>()).Push(id);
+                return;
+            }
+
+            _arrays[id] = null;
+            _freeArrays.Push(id);
         }
 
         private void FreeList(int id)
